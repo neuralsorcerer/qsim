@@ -7,6 +7,10 @@ import { Gate } from "./Gate";
 import { DEBUG } from "../config";
 import { NORMALIZE_EACH_STEP } from "../config";
 
+// State indices are manipulated with 32-bit integer bit operations, so
+// (1 << numQubits) must stay within a signed 32-bit integer.
+export const MAX_QUBITS = 30;
+
 export class SparseQuantumState {
   numQubits: number;
   amplitudes: Map<number, ComplexNumber>;
@@ -17,6 +21,15 @@ export class SparseQuantumState {
     initialBasisState: number = 0,
     normalizeEachStep?: boolean
   ) {
+    if (
+      !Number.isInteger(numQubits) ||
+      numQubits < 1 ||
+      numQubits > MAX_QUBITS
+    ) {
+      throw new Error(
+        `Number of qubits must be an integer between 1 and ${MAX_QUBITS}, received ${numQubits}.`
+      );
+    }
     this.numQubits = numQubits;
     this.amplitudes = new Map();
     this.normalizeEachStep =

@@ -3,7 +3,7 @@
  */
 
 import { Gate } from "./Gate";
-import { SparseQuantumState } from "./SparseQuantumState";
+import { SparseQuantumState, MAX_QUBITS } from "./SparseQuantumState";
 import { DEBUG } from "../config";
 
 interface GateOperation {
@@ -18,6 +18,15 @@ export class Circuit {
   initialBasisState: number;
 
   constructor(numQubits: number, initialBasisState: number = 0) {
+    if (
+      !Number.isInteger(numQubits) ||
+      numQubits < 1 ||
+      numQubits > MAX_QUBITS
+    ) {
+      throw new Error(
+        `Number of qubits must be an integer between 1 and ${MAX_QUBITS}, received ${numQubits}.`
+      );
+    }
     this.numQubits = numQubits;
     this.initialBasisState = initialBasisState;
   }

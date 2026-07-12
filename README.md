@@ -98,6 +98,7 @@ This serves the contents of `dist/` locally for verification.
 ## Performance and limits
 
 - Simulation memory/time grows as O(2^n). Very large n or deep circuits can hang a tab.
+- Qubit count is capped at 30, since state indices use 32-bit integer bit arithmetic.
 - Before running very large configurations, the app asks for confirmation (state size ≥ 2^18 or depth > 128).
 - Wide global operators (Oracle/Diffusion) impact performance more than local 1–2 qubit gates.
 

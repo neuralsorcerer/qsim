@@ -15,6 +15,7 @@ import { Button } from "./Button";
 import { DEBUG } from "../config";
 import { toPng } from "dom-to-image-more";
 
+import { MAX_QUBITS } from "../simulator/SparseQuantumState";
 import { gateMap } from "./circuitbuilder/gateMap";
 import type { HistoryOp } from "./circuitbuilder/types";
 import { errorMessageFrom } from "./circuitbuilder/types";
@@ -158,7 +159,9 @@ const CircuitBuilder: React.FC = () => {
     (c: Circuit, history: HistoryOp[]) => {
       history.forEach((op) => {
         const gateFactory = gateMap[op.gateName];
-        if (!gateFactory) return;
+        if (!gateFactory) {
+          throw new Error(`Unknown gate "${op.gateName}" in circuit data.`);
+        }
         const gate = gateFactory(...(op.params ?? []));
         if (op.condition) c.addConditionalGate(gate, op.qubits, op.condition);
         else c.addGate(gate, op.qubits);
@@ -436,8 +439,8 @@ const CircuitBuilder: React.FC = () => {
         parsed.operations
       );
       setErrorMessage("Circuit loaded from browser storage.");
-    } catch {
-      setErrorMessage("Failed to load saved circuit.");
+    } catch (err: unknown) {
+      setErrorMessage(errorMessageFrom(err) || "Failed to load saved circuit.");
     }
   };
 
@@ -479,8 +482,8 @@ const CircuitBuilder: React.FC = () => {
           parsed.operations
         );
         setErrorMessage("Circuit imported.");
-      } catch {
-        setErrorMessage("Failed to import circuit.");
+      } catch (err: unknown) {
+        setErrorMessage(errorMessageFrom(err) || "Failed to import circuit.");
       }
     };
     reader.readAsText(file);
@@ -518,8 +521,10 @@ const CircuitBuilder: React.FC = () => {
         parsed.operations
       );
       setErrorMessage("Circuit loaded from URL.");
-    } catch {
-      setErrorMessage("Failed to load circuit from URL.");
+    } catch (err: unknown) {
+      setErrorMessage(
+        errorMessageFrom(err) || "Failed to load circuit from URL."
+      );
     }
   }, [rebuildFromHistory]);
 
@@ -716,31 +721,38 @@ const CircuitBuilder: React.FC = () => {
               id="qubit-count"
               type="number"
               min={1}
+              max={MAX_QUBITS}
               className="border border-input rounded-lg p-3 w-full text-lg shadow-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring transition"
               value={inputValue}
               onChange={(e) => {
                 const value = e.target.value;
                 setInputValue(value);
                 const n = parseInt(value, 10);
-                if (!Number.isFinite(n) || n < 1) {
+                if (!Number.isFinite(n) || n < 1 || n > MAX_QUBITS) {
                   setErrorMessage(
-                    "Enter a positive integer for number of qubits."
+                    `Enter an integer between 1 and ${MAX_QUBITS} for number of qubits.`
                   );
                   return;
                 }
                 if (n === numQubits) return;
                 const newInit = Math.min(initialBasisState, (1 << n) - 1);
-                const filteredOps = gateHistory.filter((op) =>
-                  op.qubits.every((q) => q >= 0 && q < n)
+                const filteredOps = gateHistory.filter(
+                  (op) =>
+                    op.qubits.every((q) => q >= 0 && q < n) &&
+                    (!op.condition || op.condition.qubit < n)
                 );
-                if (filteredOps.length !== gateHistory.length) {
+                try {
+                  rebuildFromHistory(n, newInit, filteredOps);
+                  if (filteredOps.length !== gateHistory.length) {
+                    setErrorMessage(
+                      "Some gates were removed because they referenced out-of-range qubits."
+                    );
+                  }
+                } catch (err: unknown) {
                   setErrorMessage(
-                    "Some gates were removed because they referenced out-of-range qubits."
+                    errorMessageFrom(err) || "Failed to resize circuit."
                   );
-                } else {
-                  setErrorMessage("");
                 }
-                rebuildFromHistory(n, newInit, filteredOps);
               }}
             />
             <GatePalette
