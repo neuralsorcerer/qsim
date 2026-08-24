@@ -26,10 +26,21 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
 
   const isBetween = (op: HistoryOp, q: number) => {
     if (op.qubits.length <= 1) return false;
+    // A qubit the gate actually acts on is never "just a connector", even when
+    // it sits between the outermost targets (e.g. the second control of a
+    // Toffoli on adjacent qubits).
+    if (op.qubits.includes(q)) return false;
     const top = Math.min(...op.qubits);
     const bot = Math.max(...op.qubits);
     return q > top && q < bot;
   };
+
+  const condBadge = (op: HistoryOp) =>
+    op.condition ? (
+      <span className="absolute -top-1 -right-1 bg-secondary text-secondary-foreground text-[10px] px-1 py-0.5 rounded border">
+        if q{op.condition.qubit}={op.condition.value}
+      </span>
+    ) : null;
 
   const gateToken = (op: HistoryOp): string => {
     const p = op.params ?? [];
@@ -50,7 +61,7 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
   };
 
   const colHighlight = (colIndex: number) =>
-    hoveredCol === colIndex ? " bg-amber-50" : "";
+    hoveredCol === colIndex ? " bg-amber-50 dark:bg-amber-900/30" : "";
 
   return (
     <div className="overflow-x-auto">
@@ -168,6 +179,7 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
                           >
                             <div className="absolute left-1/2 -translate-x-1/2 w-0.5 bg-primary/40 top-0 bottom-0" />
                             <span className="text-xs font-semibold">X</span>
+                            {condBadge(op)}
                           </div>
                         </td>
                       );
@@ -188,6 +200,7 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
                         >
                           <div className="absolute left-1/2 -translate-x-1/2 w-0.5 bg-primary/40 top-0 bottom-0" />
                           <span className="text-sm">⟷</span>
+                          {condBadge(op)}
                         </div>
                       </td>
                     );
@@ -228,6 +241,7 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
                           >
                             <div className="absolute left-1/2 -translate-x-1/2 w-0.5 bg-primary/40 top-0 bottom-0" />
                             <span className="text-xs font-semibold">X</span>
+                            {condBadge(op)}
                           </div>
                         </td>
                       );
@@ -276,6 +290,7 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
                                 ({op.params[0]?.toFixed(2)})
                               </span>
                             ) : null}
+                            {condBadge(op)}
                           </div>
                         </td>
                       );
@@ -303,11 +318,7 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
                             <span className="text-xs font-semibold">
                               {gateToken(op)}
                             </span>
-                            {op.condition ? (
-                              <span className="absolute -top-1 -right-1 bg-secondary text-secondary-foreground text-[10px] px-1 py-0.5 rounded border">
-                                if q{op.condition.qubit}={op.condition.value}
-                              </span>
-                            ) : null}
+                            {condBadge(op)}
                           </div>
                         </td>
                       );
@@ -346,11 +357,7 @@ const CircuitDiagram: React.FC<CircuitDiagramProps> = ({
                           style={{ minHeight: 28 }}
                         >
                           <span className="text-xs font-semibold">{token}</span>
-                          {op.condition ? (
-                            <span className="absolute -top-1 -right-1 bg-secondary text-secondary-foreground text-[10px] px-1 py-0.5 rounded border">
-                              if q{op.condition.qubit}={op.condition.value}
-                            </span>
-                          ) : null}
+                          {condBadge(op)}
                         </div>
                       </td>
                     );

@@ -20,9 +20,9 @@ export function ContactMe() {
     <div className="py-24 sm:py-32">
       <div className="max-w-2xl mx-auto lg:text-center">
         <p className="font-semibold leading-7 text-primary">Contact Me</p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">
+        <h2 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">
           Get in touch with me
-        </h1>
+        </h2>
         <p className="mt-6 text-base leading-snug text-muted-foreground">
           Whether you have questions, feedback, or need assistance, feel free to
           reach out. I am happy to connect.

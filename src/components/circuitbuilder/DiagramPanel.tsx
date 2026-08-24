@@ -97,7 +97,7 @@ const DiagramPanel: React.FC<DiagramPanelProps> = ({
               setPage(0);
             }}
           >
-            {[8, 16, 24, 32, 40].map((n) => (
+            {[8, 12, 16, 24, 32, 40].map((n) => (
               <option key={n} value={n}>
                 {n}
               </option>

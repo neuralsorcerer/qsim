@@ -3,13 +3,16 @@
  */
 
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Sun, Moon } from "lucide-react";
 import { initTheme, toggleTheme, type Theme } from "../lib/theme";
 
 const Header: React.FC = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>("light");
+  // Header sits outside <Routes>, so it does not re-render on navigation by
+  // itself; reading window.location here would leave aria-current stale.
+  const { pathname } = useLocation();
 
   useEffect(() => {
     setTheme(initTheme());
@@ -29,12 +32,7 @@ const Header: React.FC = () => {
             <Link
               to="/circuit-builder"
               className="text-foreground/90 hover:text-primary transition-colors"
-              rel="noopener noreferrer"
-              aria-current={
-                window.location.pathname === "/circuit-builder"
-                  ? "page"
-                  : undefined
-              }
+              aria-current={pathname === "/circuit-builder" ? "page" : undefined}
             >
               Circuit Builder
             </Link>
@@ -63,13 +61,19 @@ const Header: React.FC = () => {
           <button
             onClick={toggleMenu}
             className="md:hidden text-foreground text-2xl"
+            aria-label={isMenuOpen ? "Close menu" : "Open menu"}
+            aria-expanded={isMenuOpen}
+            aria-controls="mobile-menu"
           >
-            {isMenuOpen ? "✖️" : "☰"}
+            <span aria-hidden="true">{isMenuOpen ? "✖️" : "☰"}</span>
           </button>
         </div>
 
         {isMenuOpen && (
-          <div className="md:hidden bg-white/60 dark:bg-black/40 backdrop-blur-lg text-white py-4 px-6 mt-2 rounded-lg shadow-lg border">
+          <div
+            id="mobile-menu"
+            className="md:hidden bg-white/60 dark:bg-black/40 backdrop-blur-lg py-4 px-6 mt-2 rounded-lg shadow-lg border"
+          >
             <Link
               to="/"
               className="block py-2 text-foreground hover:text-primary"

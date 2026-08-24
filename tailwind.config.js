@@ -2,11 +2,11 @@
  * Copyright Soumyadip Sarkar 2025. All Rights Reserved.
  */
 
-import { withUt } from "uploadthing/tw";
-
 const config = {
   darkMode: "class",
-  content: ["./src/**/*.{js,jsx,ts,tsx}", "./public/index.html"],
+  // Vite serves the entry HTML from the project root; public/index.html does
+  // not exist, so classes used in index.html were never scanned.
+  content: ["./index.html", "./src/**/*.{js,jsx,ts,tsx}"],
   prefix: "",
   theme: {
     container: {
@@ -87,4 +87,4 @@ const config = {
   ],
 };
 
-export default withUt(config);
+export default config;

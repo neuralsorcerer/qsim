@@ -12,8 +12,6 @@ declare module "mathjs" {
     div(other: MathJSComplex): MathJSComplex;
     abs(): number;
     arg(): number;
-    re(): number;
-    im(): number;
     conjugate(): MathJSComplex;
   }
 }

@@ -12,6 +12,10 @@ interface GateOperation {
   condition?: { qubit: number; value: number };
 }
 
+// Ceiling on exact measurement-branch enumeration (2^k for k conditional
+// gates). Past this the circuit is sampled instead.
+export const DEFAULT_MAX_BRANCHES = 1024;
+
 export class Circuit {
   numQubits: number;
   operations: GateOperation[] = [];
@@ -25,6 +29,16 @@ export class Circuit {
     ) {
       throw new Error(
         `Number of qubits must be an integer between 1 and ${MAX_QUBITS}, received ${numQubits}.`
+      );
+    }
+    const maxIndex = (1 << numQubits) - 1;
+    if (
+      !Number.isInteger(initialBasisState) ||
+      initialBasisState < 0 ||
+      initialBasisState > maxIndex
+    ) {
+      throw new Error(
+        `Initial basis state out of range. Expected 0..${maxIndex}, received ${initialBasisState}.`
       );
     }
     this.numQubits = numQubits;
@@ -59,14 +73,24 @@ export class Circuit {
     }
   }
 
-  addGate(gate: Gate, qubits: number[]): void {
-    if (qubits.some((q) => q >= this.numQubits || q < 0)) {
+  private validateQubitRange(qubits: number[]): void {
+    // Non-integer indices would be silently truncated by the bit shifts in the
+    // state engine, so they are rejected here rather than acting on the wrong
+    // qubit. Report every offending index, not just the largest one.
+    const invalid = qubits.filter(
+      (q) => !Number.isInteger(q) || q < 0 || q >= this.numQubits
+    );
+    if (invalid.length > 0) {
       throw new Error(
-        `Qubit index out of range (Max index: ${
+        `Qubit index out of range (Expected 0..${
           this.numQubits - 1
-        }, Provided: ${Math.max(...qubits)})`
+        }, Provided: ${invalid.join(", ")})`
       );
     }
+  }
+
+  addGate(gate: Gate, qubits: number[]): void {
+    this.validateQubitRange(qubits);
     Circuit.validateArity(gate, qubits);
 
     if (DEBUG) {
@@ -81,14 +105,12 @@ export class Circuit {
     qubits: number[],
     condition: { qubit: number; value: number }
   ): void {
-    if (qubits.some((q) => q >= this.numQubits || q < 0)) {
-      throw new Error(
-        `Qubit index out of range (Max index: ${
-          this.numQubits - 1
-        }, Provided: ${Math.max(...qubits)})`
-      );
-    }
-    if (condition.qubit < 0 || condition.qubit >= this.numQubits) {
+    this.validateQubitRange(qubits);
+    if (
+      !Number.isInteger(condition.qubit) ||
+      condition.qubit < 0 ||
+      condition.qubit >= this.numQubits
+    ) {
       throw new Error(
         `Condition qubit out of range (Expected 0..${
           this.numQubits - 1
@@ -108,6 +130,78 @@ export class Circuit {
       );
     }
     this.operations.push({ gate, qubits, condition });
+  }
+
+  conditionalCount(): number {
+    return this.operations.reduce((n, op) => n + (op.condition ? 1 : 0), 0);
+  }
+
+  /**
+   * Visit the measurement branches of this circuit, each with its weight.
+   *
+   * A conditional gate measures a qubit, so a circuit containing one has no
+   * single final state - it has a mixture. Enumerating the branches with
+   * their exact weights yields the true distribution; running the circuit
+   * once and reading off whichever branch happened to be taken does not.
+   * With no conditional gates there is exactly one branch of weight 1, which
+   * is the ordinary unitary case.
+   *
+   * k conditional gates produce at most 2^k branches. Beyond `maxBranches`
+   * that is no longer tractable, so the circuit is instead sampled by running
+   * it `fallbackSamples` times and `exact` comes back false.
+   */
+  forEachBranch(
+    visit: (state: SparseQuantumState, weight: number) => void,
+    options: { maxBranches?: number; fallbackSamples?: number } = {}
+  ): { exact: boolean; branches: number } {
+    const maxBranches = options.maxBranches ?? DEFAULT_MAX_BRANCHES;
+    const conditionals = this.conditionalCount();
+
+    if (conditionals > 0 && 2 ** conditionals > maxBranches) {
+      const samples = Math.max(1, options.fallbackSamples ?? maxBranches);
+      for (let i = 0; i < samples; i++) {
+        visit(this.run(), 1 / samples);
+      }
+      return { exact: false, branches: samples };
+    }
+
+    let branches = 0;
+
+    const walk = (
+      state: SparseQuantumState,
+      from: number,
+      weight: number
+    ): void => {
+      for (let i = from; i < this.operations.length; i++) {
+        const op = this.operations[i];
+        if (!op.condition) {
+          state.applyGate(op.gate, op.qubits);
+          continue;
+        }
+
+        const { qubit, value } = op.condition;
+        const { p0, p1 } = state.branchProbabilities(qubit);
+        for (const outcome of [0, 1] as const) {
+          const probability = outcome === 0 ? p0 : p1;
+          if (probability <= 0) continue;
+          // Each outcome continues from its own copy of the pre-measurement
+          // state, so the two branches cannot disturb one another.
+          const branch = state.clone();
+          branch.collapseTo(qubit, outcome);
+          if (outcome === value) {
+            branch.applyGate(op.gate, op.qubits);
+          }
+          walk(branch, i + 1, weight * probability);
+        }
+        return;
+      }
+
+      branches++;
+      visit(state, weight);
+    };
+
+    walk(new SparseQuantumState(this.numQubits, this.initialBasisState), 0, 1);
+    return { exact: true, branches };
   }
 
   run(): SparseQuantumState {

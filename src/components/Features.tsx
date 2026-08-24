@@ -55,10 +55,10 @@ export function Features() {
     <div className="py-24 sm:py-32">
       <div className="max-w-2xl mx-auto lg:text-center">
         <p className="font-semibold leading-7 text-primary">Key Features</p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">
+        <h2 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">
           Build and simulate complex quantum circuits effortlessly in just a few
           clicks.
-        </h1>
+        </h2>
         <p className="mt-6 text-base leading-snug text-muted-foreground">
           Right here you can design and simulate quantum circuits in minutes. We
           make it simple and fast to visualize quantum states with ease.

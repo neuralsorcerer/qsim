@@ -27,6 +27,8 @@ QSim is a web application to design, simulate, and visualize quantum circuits. B
 - Simulation
   - Probabilities and measurement counts via configurable shots
   - Per-qubit Bloch sphere parameters (computed from reduced single‑qubit expectations)
+  - Exact handling of mid‑circuit measurement: conditional gates are enumerated
+    over all measurement branches rather than sampled from a single run
   - Sparse-state engine with defensive arity assertions and range checks
   - Optional per‑step normalization for robustness (configurable)
 - Persistence and portability
@@ -79,6 +81,27 @@ QSim is a web application to design, simulate, and visualize quantum circuits. B
 npm run lint
 ```
 
+### Tests
+
+```bash
+npm test          # single run
+npm run test:watch
+```
+
+The suite covers the simulator: gate matrices are checked for unitarity, the
+qubit-ordering convention is pinned down gate by gate, known circuits (Bell,
+GHZ, one exact Grover iteration) are checked against their analytic results,
+and validation and measurement behaviour have regression tests. Two property
+tests do the heavy lifting:
+
+- **Differential** — 300 randomized circuits are run through both the sparse
+  engine and a second, deliberately independent dense simulator written from
+  the textbook matrices, and every amplitude is compared.
+- **Mixture** — exact measurement-branch enumeration is checked against the
+  distribution and Bloch vectors obtained by running the circuit 40,000 times.
+
+Both use a fixed seed, so a failure reproduces exactly.
+
 ### Building for Production
 
 ```bash
@@ -119,7 +142,40 @@ VITE_NORMALIZE_EACH_STEP=true
 
 - Defensive arity assertions: a k‑qubit gate must target exactly k qubits (derived from matrix size 2^k).
 - Multi‑qubit gates require distinct target qubits; conditional qubit cannot overlap targets.
-- Input ranges are validated (qubit indices and initial basis state).
+- Input ranges are validated (qubit indices and initial basis state), including a rejection of
+  non‑integer indices, which the bit arithmetic would otherwise silently truncate.
+
+### Conditional gates and mixed states
+
+A conditional gate measures a qubit, so a circuit that uses one does not end in
+a single state — it ends in a *mixture* over the measurement outcomes. Running
+such a circuit once and reading off whichever branch happened to be taken would
+misreport the distribution, so the simulator instead enumerates every branch and
+weights it by its probability. With k conditional gates that is up to 2^k
+branches; past a cap of 1024 the circuit is sampled over repeated runs instead
+and the results are labelled as estimated.
+
+Two consequences are worth knowing:
+
+- Bloch radii shrink below 1 for qubits left in a mixed state. That is real
+  physics, not a rendering artifact.
+- A mixture has no amplitude vector, so the CSV export reports probabilities
+  only and leaves the real, imaginary, and phase columns empty.
+
+Circuits without conditional gates are unaffected: they have exactly one branch,
+and amplitudes are exported as usual.
+
+### Qubit ordering convention
+
+The first entry of a gate's qubit list is the **least significant bit** of that gate's matrix index.
+In practice this means the arguments read in the natural order:
+
+- `CNOT` on `[c, t]` — `c` is the control, `t` is the target.
+- `Toffoli` on `[c1, c2, t]` — `c1` and `c2` are the controls, `t` is the target.
+- `Oracle`/`Diffusion` on `[q0, q1, ...]` — the marked state is indexed with `q0` as its lowest bit.
+
+Basis states are displayed most‑significant‑qubit first, so in `|q2 q1 q0⟩` the rightmost character
+is qubit 0 — the same qubit the per‑qubit bit toggles and Bloch spheres label `q0`.
 
 ## Citation
 

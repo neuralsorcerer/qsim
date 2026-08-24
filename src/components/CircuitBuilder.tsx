@@ -9,13 +9,16 @@ import React, {
   useState,
   useCallback,
 } from "react";
-import { Circuit } from "../simulator/Circuit";
+import { Circuit, DEFAULT_MAX_BRANCHES } from "../simulator/Circuit";
 import { ComplexNumber } from "../simulator/Complex";
 import { Button } from "./Button";
 import { DEBUG } from "../config";
 import { toPng } from "dom-to-image-more";
 
-import { MAX_QUBITS } from "../simulator/SparseQuantumState";
+import {
+  MAX_QUBITS,
+  type SparseQuantumState,
+} from "../simulator/SparseQuantumState";
 import { gateMap } from "./circuitbuilder/gateMap";
 import type { HistoryOp } from "./circuitbuilder/types";
 import { errorMessageFrom } from "./circuitbuilder/types";
@@ -26,6 +29,74 @@ import DiagramPanel from "./circuitbuilder/DiagramPanel";
 import RunPanel from "./circuitbuilder/RunPanel";
 import PersistencePanel from "./circuitbuilder/PersistencePanel";
 import { Helmet } from "react-helmet-async";
+
+type CircuitData = {
+  numQubits: number;
+  initialBasisState: number;
+  operations: HistoryOp[];
+};
+
+// Circuit JSON arrives from files, browser storage and the shareable URL, so
+// none of it is trusted. Validate the shape up front to fail with a message
+// that says what is wrong instead of a TypeError from deep inside the build.
+const parseCircuitData = (raw: string): CircuitData => {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Circuit data must be a JSON object.");
+  }
+  const data = parsed as Record<string, unknown>;
+
+  if (typeof data.numQubits !== "number") {
+    throw new Error('Circuit data is missing a numeric "numQubits".');
+  }
+  if (!Array.isArray(data.operations)) {
+    throw new Error('Circuit data is missing an "operations" array.');
+  }
+
+  const initialBasisState =
+    data.initialBasisState === undefined ? 0 : data.initialBasisState;
+  if (typeof initialBasisState !== "number") {
+    throw new Error('"initialBasisState" must be a number.');
+  }
+
+  const isNumberArray = (v: unknown): v is number[] =>
+    Array.isArray(v) && v.every((n) => typeof n === "number");
+
+  const operations = data.operations.map((entry, i): HistoryOp => {
+    if (!entry || typeof entry !== "object") {
+      throw new Error(`Operation ${i} is not an object.`);
+    }
+    const op = entry as Record<string, unknown>;
+    if (typeof op.gateName !== "string") {
+      throw new Error(`Operation ${i} is missing a "gateName".`);
+    }
+    if (!isNumberArray(op.qubits)) {
+      throw new Error(
+        `Operation ${i} ("${op.gateName}") needs a numeric "qubits" array.`
+      );
+    }
+    if (op.params !== undefined && !isNumberArray(op.params)) {
+      throw new Error(
+        `Operation ${i} ("${op.gateName}") has a non-numeric "params" entry.`
+      );
+    }
+    if (op.condition !== undefined) {
+      const cond = op.condition as Record<string, unknown> | null;
+      if (
+        !cond ||
+        typeof cond.qubit !== "number" ||
+        (cond.value !== 0 && cond.value !== 1)
+      ) {
+        throw new Error(
+          `Operation ${i} ("${op.gateName}") has an invalid "condition".`
+        );
+      }
+    }
+    return entry as HistoryOp;
+  });
+
+  return { numQubits: data.numQubits, initialBasisState, operations };
+};
 
 const CircuitBuilder: React.FC = () => {
   const [numQubits, setNumQubits] = useState<number>(2);
@@ -51,9 +122,20 @@ const CircuitBuilder: React.FC = () => {
     { theta: number; phi: number; ez: number; r: number }[]
   >([]);
   const [amplitudes, setAmplitudes] = useState<
-    | { index: number; re: number; im: number; phase: number; prob: number }[]
+    | {
+        index: number;
+        // null for a mixture: a mixed state has no amplitude vector.
+        re: number | null;
+        im: number | null;
+        phase: number | null;
+        prob: number;
+      }[]
     | null
   >(null);
+  const [runInfo, setRunInfo] = useState<{
+    exact: boolean;
+    branches: number;
+  } | null>(null);
 
   const [errorMessage, setErrorMessage] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -183,6 +265,7 @@ const CircuitBuilder: React.FC = () => {
       setCounts(null);
       setQubitStates([]);
       setAmplitudes(null);
+      setRunInfo(null);
       setPage(0);
       setErrorMessage("");
     },
@@ -292,6 +375,7 @@ const CircuitBuilder: React.FC = () => {
       setCounts(null);
       setQubitStates([]);
       setAmplitudes(null);
+      setRunInfo(null);
       setPage(Math.floor(prevLen / pageSize));
     } catch (e: unknown) {
       setErrorMessage(errorMessageFrom(e) || "Failed to add gate.");
@@ -300,29 +384,72 @@ const CircuitBuilder: React.FC = () => {
 
   const handleRunCircuit = () => {
     try {
-      const stateSize = 1 << numQubits;
+      const size = 1 << numQubits;
       const deepCircuit = gateHistory.length > 128;
-      if (stateSize >= 1 << 18 || deepCircuit) {
+      const conditionals = circuit.conditionalCount();
+      // Every conditional gate measures a qubit, splitting the run in two.
+      const branchEstimate =
+        conditionals > 0 ? Math.min(2 ** conditionals, DEFAULT_MAX_BRANCHES) : 1;
+
+      if (size >= 1 << 18 || deepCircuit || branchEstimate > 64) {
         const proceed = window.confirm(
           `Warning: This run may be very slow and could hang your tab.\n\n` +
-            `Qubits: ${numQubits} (state size = ${stateSize.toLocaleString()})\n` +
-            `Depth: ${gateHistory.length}\n\n` +
+            `Qubits: ${numQubits} (state size = ${size.toLocaleString()})\n` +
+            `Depth: ${gateHistory.length}\n` +
+            `Measurement branches: up to ${branchEstimate.toLocaleString()}\n\n` +
             `Do you want to proceed?`
         );
         if (!proceed) return;
       }
 
-      const finalState = circuit.run();
+      // A conditional gate measures a qubit, so the circuit does not end in one
+      // state - it ends in a mixture over measurement outcomes. Accumulate the
+      // probabilities and Bloch vectors over every branch, weighted by how
+      // likely that branch is, rather than reading off a single sampled run.
+      const probAcc = new Array<number>(size).fill(0);
+      const ex = new Array<number>(numQubits).fill(0);
+      const ey = new Array<number>(numQubits).fill(0);
+      const ez = new Array<number>(numQubits).fill(0);
 
-      const rawProbs = Array.from({ length: 1 << numQubits }, (_, i) => {
-        const amp = finalState.amplitudes.get(i) || new ComplexNumber(0, 0);
-        return amp.abs() ** 2;
-      });
-      const total = rawProbs.reduce((a, b) => a + b, 0);
-      const probs = total > 0 ? rawProbs.map((p) => p / total) : rawProbs;
+      let branchCount = 0;
+      // Held on an object: TypeScript does not track assignments made inside
+      // the visitor, and would narrow a plain `let` to null.
+      const captured: { state: SparseQuantumState | null } = { state: null };
+
+      const summary = circuit.forEachBranch(
+        (state, weight) => {
+          branchCount += 1;
+          if (branchCount === 1) captured.state = state;
+
+          // Iterate the sparse map: absent entries are zero and contribute
+          // nothing to either the probabilities or the Bloch sums.
+          for (const [index, amp] of state.amplitudes) {
+            const prob = amp.abs() ** 2;
+            probAcc[index] += weight * prob;
+
+            for (let q = 0; q < numQubits; q++) {
+              const bit = (index >> q) & 1;
+              ez[q] += weight * (bit === 0 ? prob : -prob);
+              if (bit === 0) {
+                const partner = state.amplitudes.get(index ^ (1 << q));
+                if (partner) {
+                  const coeff = amp.conjugate().mul(partner);
+                  ex[q] += weight * 2 * coeff.re;
+                  ey[q] += weight * 2 * coeff.im;
+                }
+              }
+            }
+          }
+        },
+        { fallbackSamples: numShots }
+      );
+
+      const totalWeight = probAcc.reduce((a, b) => a + b, 0);
+      const probs =
+        totalWeight > 0 ? probAcc.map((p) => p / totalWeight) : probAcc;
       setResults(probs);
 
-      const countsArray = Array(1 << numQubits).fill(0);
+      const countsArray = Array(size).fill(0);
       for (let shot = 0; shot < numShots; shot++) {
         const r = Math.random();
         let acc = 0;
@@ -339,54 +466,48 @@ const CircuitBuilder: React.FC = () => {
       }
       setCounts(countsArray);
 
-      const newQubitStates = Array.from(
-        { length: numQubits },
-        (_, qubitIndex) => {
-          let ex = 0,
-            ey = 0,
-            ez = 0;
-          for (let stateIndex = 0; stateIndex < 1 << numQubits; stateIndex++) {
-            const amp =
-              finalState.amplitudes.get(stateIndex) || new ComplexNumber(0, 0);
-            const bit = (stateIndex >> qubitIndex) & 1;
-            if (bit === 0) {
-              const flipped = stateIndex ^ (1 << qubitIndex);
-              const ampFlip =
-                finalState.amplitudes.get(flipped) || new ComplexNumber(0, 0);
-              const coeff = amp.conjugate().mul(ampFlip);
-              ex += coeff.re;
-              ey += coeff.im;
-            }
-            ez += amp.abs() ** 2 * (bit === 0 ? 1 : -1);
-          }
-          ex *= 2;
-          ey *= 2;
-          const r = Math.sqrt(ex * ex + ey * ey + ez * ez);
-          const theta = r > 0 ? Math.acos(ez / r) : 0;
-          const phi = r > 0 ? Math.atan2(ey, ex) : 0;
-          if (DEBUG) {
-            console.log(
-              `q${qubitIndex}: ex=${ex.toFixed(4)}, ey=${ey.toFixed(
-                4
-              )}, ez=${ez.toFixed(4)}, r=${r.toFixed(4)}`
-            );
-          }
-          return { theta, phi, ez, r: Math.min(1, r) };
+      const newQubitStates = Array.from({ length: numQubits }, (_, q) => {
+        const norm = totalWeight > 0 ? totalWeight : 1;
+        const bx = ex[q] / norm;
+        const by = ey[q] / norm;
+        const bz = ez[q] / norm;
+        const r = Math.sqrt(bx * bx + by * by + bz * bz);
+        // Clamp before acos: rounding can push |bz / r| a hair past 1, which
+        // would make theta NaN and blank out the Bloch sphere.
+        const cosTheta = r > 0 ? Math.min(1, Math.max(-1, bz / r)) : 1;
+        const theta = r > 0 ? Math.acos(cosTheta) : 0;
+        const phi = r > 0 ? Math.atan2(by, bx) : 0;
+        if (DEBUG) {
+          console.log(
+            `q${q}: ex=${bx.toFixed(4)}, ey=${by.toFixed(4)}, ez=${bz.toFixed(
+              4
+            )}, r=${r.toFixed(4)}`
+          );
         }
-      );
+        return { theta, phi, ez: bz, r: Math.min(1, r) };
+      });
       setQubitStates(newQubitStates);
 
-      const amps = Array.from({ length: 1 << numQubits }, (_, i) => {
-        const a = finalState.amplitudes.get(i) || new ComplexNumber(0, 0);
-        return {
-          index: i,
-          re: a.re,
-          im: a.im,
-          phase: a.arg(),
-          prob: a.abs() ** 2,
-        };
+      // Amplitudes only describe a single pure state. Once the run splits into
+      // several branches the result is a mixture, which has no amplitude
+      // vector, so only the probabilities are reported.
+      const pureState =
+        branchCount === 1 && summary.exact ? captured.state : null;
+      const amps = Array.from({ length: size }, (_, i) => {
+        if (pureState) {
+          const a = pureState.amplitudes.get(i) || new ComplexNumber(0, 0);
+          return {
+            index: i,
+            re: a.re,
+            im: a.im,
+            phase: a.arg(),
+            prob: probs[i],
+          };
+        }
+        return { index: i, re: null, im: null, phase: null, prob: probs[i] };
       });
       setAmplitudes(amps);
+      setRunInfo({ exact: summary.exact, branches: branchCount });
 
       setErrorMessage("");
     } catch (e: unknown) {
@@ -428,14 +549,10 @@ const CircuitBuilder: React.FC = () => {
       return;
     }
     try {
-      const parsed: {
-        numQubits: number;
-        initialBasisState?: number;
-        operations: HistoryOp[];
-      } = JSON.parse(saved);
+      const parsed = parseCircuitData(saved);
       rebuildFromHistory(
         parsed.numQubits,
-        parsed.initialBasisState ?? 0,
+        parsed.initialBasisState,
         parsed.operations
       );
       setErrorMessage("Circuit loaded from browser storage.");
@@ -471,14 +588,10 @@ const CircuitBuilder: React.FC = () => {
     reader.onload = () => {
       try {
         const text = String(reader.result || "{}");
-        const parsed: {
-          numQubits: number;
-          initialBasisState?: number;
-          operations: HistoryOp[];
-        } = JSON.parse(text);
+        const parsed = parseCircuitData(text);
         rebuildFromHistory(
           parsed.numQubits,
-          parsed.initialBasisState ?? 0,
+          parsed.initialBasisState,
           parsed.operations
         );
         setErrorMessage("Circuit imported.");
@@ -510,14 +623,10 @@ const CircuitBuilder: React.FC = () => {
     if (!dataParam) return;
     try {
       const json = atob(decodeURIComponent(dataParam));
-      const parsed: {
-        numQubits: number;
-        initialBasisState?: number;
-        operations: HistoryOp[];
-      } = JSON.parse(json);
+      const parsed = parseCircuitData(json);
       rebuildFromHistory(
         parsed.numQubits,
-        parsed.initialBasisState ?? 0,
+        parsed.initialBasisState,
         parsed.operations
       );
       setErrorMessage("Circuit loaded from URL.");
@@ -558,9 +667,9 @@ const CircuitBuilder: React.FC = () => {
         [
           String(a.index),
           `|${a.index.toString(2).padStart(numQubits, "0")}⟩`,
-          a.re.toPrecision(10),
-          a.im.toPrecision(10),
-          a.phase.toPrecision(10),
+          a.re === null ? "" : a.re.toPrecision(10),
+          a.im === null ? "" : a.im.toPrecision(10),
+          a.phase === null ? "" : a.phase.toPrecision(10),
           a.prob.toPrecision(10),
         ].join(",")
       );
@@ -970,6 +1079,7 @@ const CircuitBuilder: React.FC = () => {
           results={results}
           counts={counts}
           qubitStates={qubitStates}
+          runInfo={runInfo}
           numShots={numShots}
           setNumShots={setNumShots}
           onRun={handleRunCircuit}
